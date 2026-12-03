@@ -1,30 +1,101 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
+import 'package:chagok_app/main.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'package:chagok_app/main.dart';
-
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
+  testWidgets('Compact phone supports every tab and movement confirmation', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(const MyApp());
+    await tester.ensureVisible(find.widgetWithText(FilledButton, '로그인'));
+    await tester.tap(find.widgetWithText(FilledButton, '로그인'));
+    await tester.pumpAndSettle();
+    for (final tab in [0, 1, 2, 3, 4]) {
+      await tester.tap(find.byKey(ValueKey('nav-$tab')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+    await tester.tap(find.byKey(const ValueKey('nav-3')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('이동 완료했어요'));
+    await tester.pumpAndSettle();
+    expect(find.text('이동 완료를 확인했어요'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
+  testWidgets('Preview validates login and navigates between parking screens', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const MyApp());
+    await tester.enterText(find.byKey(const ValueKey('login-id')), '');
+    await tester.tap(find.widgetWithText(FilledButton, '로그인'));
     await tester.pump();
+    expect(find.text('아이디를 입력해주세요.'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('login-id')),
+      'preview@mail.com',
+    );
+    await tester.tap(find.widgetWithText(FilledButton, '로그인'));
+    await tester.pumpAndSettle();
+    expect(find.text('B2-C07'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('floor-B3')));
+    await tester.pumpAndSettle();
+    expect(find.text('B3-C07'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('nav-0')));
+    await tester.pumpAndSettle();
+    expect(find.text('등급 전용 구역'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('nav-3')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('빈자리 안내'));
+    await tester.pumpAndSettle();
+    expect(find.text('B2-C04'), findsOneWidget);
+    await tester.tap(find.text('지도에서 보기'));
+    await tester.pumpAndSettle();
+    expect(find.text('B2-C04'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  testWidgets('Vehicle registration keeps the selected plate in the preview', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const MyApp());
+    await tester.ensureVisible(find.widgetWithText(TextButton, '회원가입'));
+    await tester.tap(find.widgetWithText(TextButton, '회원가입'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('plate-number')),
+      '12나 3456',
+    );
+    await tester.tap(find.text('자동차등록증 첨부 (선택)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('예시 파일 선택'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('첨부 완료'));
+    await tester.pumpAndSettle();
+    expect(find.text('자동차등록증_예시.pdf'), findsOneWidget);
+    await tester.tap(find.text('등록 신청하기'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('nav-4')));
+    await tester.pumpAndSettle();
+    expect(find.text('12나 3456'), findsOneWidget);
+    await tester.tap(find.text('영수증 주차 정산'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'DEMO-1234');
+    await tester.tap(find.text('예시 영수증 적용'));
+    await tester.pumpAndSettle();
+    expect(find.text('5,000원'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
