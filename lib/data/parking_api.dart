@@ -1,0 +1,210 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import 'api_config.dart';
+import 'models.dart';
+
+class ApiException implements Exception {
+  const ApiException(this.message, {this.status});
+  final String message;
+  final int? status;
+  @override
+  String toString() => message;
+}
+
+class ParkingApi {
+  ParkingApi({http.Client? client, String? baseUrl, List<int>? branchIds})
+    : _client = client ?? http.Client(),
+      baseUrl = (baseUrl ?? ApiConfig.baseUrl).replaceFirst(RegExp(r'/+$'), ''),
+      branchIds = branchIds ?? ApiConfig.branchIds;
+
+  final http.Client _client;
+  final String baseUrl;
+  final List<int> branchIds;
+  String? token;
+  void Function()? onUnauthorized;
+
+  Future<dynamic> _request(
+    String method,
+    String path, {
+    Json? body,
+    Map<String, String>? query,
+    bool authenticated = true,
+  }) async {
+    final requestToken = token;
+    final request = http.Request(
+      method,
+      Uri.parse('$baseUrl$path').replace(queryParameters: query),
+    );
+    request.headers['Accept'] = 'application/json';
+    if (body != null) {
+      request.headers['Content-Type'] = 'application/json; charset=UTF-8';
+      request.body = jsonEncode(body);
+    }
+    if (authenticated) {
+      if (requestToken == null) {
+        throw const ApiException('로그인이 필요합니다.', status: 401);
+      }
+      request.headers['Authorization'] = 'Bearer $requestToken';
+    }
+    try {
+      final response = await (() async {
+        final streamed = await _client.send(request);
+        return http.Response.fromStream(streamed);
+      })().timeout(const Duration(seconds: 15));
+      dynamic decoded;
+      try {
+        decoded = response.bodyBytes.isEmpty
+            ? null
+            : jsonDecode(utf8.decode(response.bodyBytes));
+      } on FormatException {
+        decoded = null;
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        if (authenticated &&
+            response.statusCode == 401 &&
+            token == requestToken) {
+          token = null;
+          onUnauthorized?.call();
+        }
+        final message = decoded is Map && decoded['message'] is String
+            ? decoded['message'] as String
+            : '요청을 처리하지 못했습니다. 잠시 후 다시 시도해주세요.';
+        throw ApiException(message, status: response.statusCode);
+      }
+      if (decoded == null && response.statusCode != 204) {
+        throw const ApiException('서버 응답 형식을 확인할 수 없습니다.');
+      }
+      return decoded;
+    } on TimeoutException {
+      throw const ApiException('서버 응답이 늦어지고 있습니다. 다시 시도해주세요.');
+    } on http.ClientException {
+      throw const ApiException('서버에 연결할 수 없습니다. 네트워크 연결을 확인해주세요.');
+    }
+  }
+
+  Future<LoginSession> login(String loginId, String password) async =>
+      LoginSession.fromJson(
+        await _request(
+          'POST',
+          '/login_member',
+          authenticated: false,
+          body: {'loginId': loginId, 'password': password},
+        ) as Json,
+      );
+
+  Future<void> signup({
+    required String loginId,
+    required String password,
+    required String name,
+    required String phone,
+  }) async {
+    await _request(
+      'POST',
+      '/post_member',
+      authenticated: false,
+      body: {
+        'loginId': loginId,
+        'password': password,
+        'name': name,
+        'phone': phone,
+      },
+    );
+  }
+
+  Future<Json> currentUser() async =>
+      await _request('GET', '/auth/user') as Json;
+
+  Future<MemberProfile> getMember(int id) async => MemberProfile.fromJson(
+    await _request('GET', '/get_member', query: {'memberId': '$id'}) as Json,
+  );
+
+  Future<List<VehicleInfo>> getVehicles(int memberId) async => (await _request(
+    'GET',
+    '/get_register',
+    query: {'memberId': '$memberId'},
+  ) as List).map((json) => VehicleInfo.fromJson(json as Json)).toList();
+
+  Future<void> saveVehicle({
+    int? vehicleId,
+    required String plate,
+    required String size,
+    required bool electric,
+  }) async {
+    await _request(
+      vehicleId == null ? 'POST' : 'PATCH',
+      vehicleId == null ? '/post_vehicle' : '/patch_vehicle',
+      query: vehicleId == null ? null : {'vehicleId': '$vehicleId'},
+      body: {
+        'plateNumber': plate,
+        'vehicleSize': size,
+        'vehicleType': electric ? 'EV' : 'NORMAL',
+      },
+    );
+  }
+
+  Future<int?> getVehicleSeat(int vehicleId) async =>
+      (await _request('GET', '/get_vehicle', query: {'vehicleId': '$vehicleId'})
+              as Json)['seatId']
+          as int?;
+
+  Future<List<BranchInfo>> getBranches() async {
+    final branches = await Future.wait(
+      branchIds.map((id) async {
+        try {
+          return BranchInfo.fromJson(
+            await _request('GET', '/get_branch', query: {'branchId': '$id'})
+                as Json,
+          );
+        } on ApiException catch (error) {
+          if (error.status == 404) return null;
+          rethrow;
+        }
+      }),
+    );
+    return branches.whereType<BranchInfo>().toList();
+  }
+
+  Future<BranchParking> getParking(BranchInfo branch) async {
+    final result = await Future.wait<dynamic>([
+      _request('GET', '/get_floorAll', query: {'branchId': '${branch.id}'}),
+      _request('GET', '/get_remainSeats', query: {'branchId': '${branch.id}'}),
+    ]);
+    final floors =
+        (result[0] as List).map((j) => FloorInfo.fromJson(j as Json)).toList()
+          ..sort((a, b) => b.order.compareTo(a.order));
+    final parking = await Future.wait(
+      floors.map((floor) async {
+        final zones = (await _request(
+          'GET',
+          '/get_zone',
+          query: {'floorId': '${floor.id}'},
+        ) as List).map((j) => ZoneInfo.fromJson(j as Json)).toList();
+        final zoneParking = await Future.wait(
+          zones.map((zone) async {
+            final seats = (await _request(
+              'GET',
+              '/get_seats',
+              query: {'zoneId': '${zone.id}'},
+            ) as List).map((j) => SeatInfo.fromJson(j as Json)).toList();
+            return ZoneParking(
+              zone,
+              seats,
+              operating: branch.operating && floor.active,
+            );
+          }),
+        );
+        return FloorParking(floor, zoneParking);
+      }),
+    );
+    return BranchParking(
+      branch,
+      parking,
+      (result[1] as Json)['remainingSeats'] as int,
+    );
+  }
+
+  void close() => _client.close();
+}

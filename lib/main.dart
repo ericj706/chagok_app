@@ -1,16 +1,54 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'data/parking_api.dart';
+import 'state/app_controller.dart';
 import 'ui/app_shell.dart';
 import 'ui/auth_screens.dart';
 import 'ui/design.dart';
+import 'ui/signup_screen.dart';
 
 void main() => runApp(const MyApp());
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class MyApp extends StatefulWidget {
+  const MyApp({super.key, this.api});
+  final ParkingApi? api;
+
+  @override
+  State<MyApp> createState() => _MyAppState();
+}
+
+class _MyAppState extends State<MyApp> {
+  final _navigator = GlobalKey<NavigatorState>();
+  late final _controller = AppController(widget.api ?? ParkingApi());
+  bool _registering = false;
+  bool _wasLoggedIn = false;
+  String _loginId = '';
+  String? _signupMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_changed);
+  }
+
+  void _changed() {
+    if (_wasLoggedIn && !_controller.loggedIn) {
+      _navigator.currentState?.popUntil((route) => route.isFirst);
+    }
+    _wasLoggedIn = _controller.loggedIn;
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_changed);
+    _controller.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => MaterialApp(
+    navigatorKey: _navigator,
     title: '차곡 · 주차의 순간을 편하게',
     debugShowCheckedModeBanner: false,
     theme: chagokTheme(),
@@ -24,51 +62,29 @@ class MyApp extends StatelessWidget {
         ),
       ),
     ),
-    home: const ChagokPreview(),
+    home: _controller.loggedIn
+        ? AppShell(controller: _controller)
+        : Scaffold(
+            body: _registering
+                ? SignupScreen(
+                    api: _controller.api,
+                    onBack: () => setState(() => _registering = false),
+                    onRegistered: (loginId) => setState(() {
+                      _registering = false;
+                      _loginId = loginId;
+                      _signupMessage = '회원가입이 완료되었습니다. 로그인해주세요.';
+                    }),
+                  )
+                : LoginScreen(
+                    key: ValueKey(_loginId),
+                    initialLoginId: _loginId,
+                    message: _controller.loginMessage ?? _signupMessage,
+                    onLogin: _controller.login,
+                    onRegister: () => setState(() {
+                      _registering = true;
+                      _signupMessage = null;
+                    }),
+                  ),
+          ),
   );
-}
-
-class ChagokPreview extends StatefulWidget {
-  const ChagokPreview({super.key});
-
-  @override
-  State<ChagokPreview> createState() => _ChagokPreviewState();
-}
-
-class _ChagokPreviewState extends State<ChagokPreview> {
-  bool _loggedIn = false;
-  bool _registering = false;
-  String _plate = '123가 4567';
-  String _vehicleType = 'SUV';
-
-  @override
-  Widget build(BuildContext context) {
-    if (_loggedIn) {
-      return AppShell(
-        plate: _plate,
-        vehicleType: _vehicleType,
-        onLogout: () => setState(() => _loggedIn = false),
-        onRegister: () => setState(() {
-          _registering = true;
-          _loggedIn = false;
-        }),
-      );
-    }
-    return Scaffold(
-      body: _registering
-          ? RegisterScreen(
-              onBack: () => setState(() => _registering = false),
-              onRegistered: (plate, type) => setState(() {
-                _plate = plate;
-                _vehicleType = type;
-                _registering = false;
-                _loggedIn = true;
-              }),
-            )
-          : LoginScreen(
-              onLogin: () => setState(() => _loggedIn = true),
-              onRegister: () => setState(() => _registering = true),
-            ),
-    );
-  }
 }

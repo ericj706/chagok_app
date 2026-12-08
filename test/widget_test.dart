@@ -1,101 +1,389 @@
+import 'dart:convert';
+
+import 'package:chagok_app/data/models.dart';
+import 'package:chagok_app/data/parking_api.dart';
 import 'package:chagok_app/main.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
+class ApiFixture {
+  final requests = <http.Request>[];
+  bool expired = false;
+  bool signupConflict = false;
+  bool failVehicleRefresh = false;
+  final vehicles = <Json>[
+    {
+      'vehicleId': 31,
+      'plateNumber': '123가4567',
+      'vehicleSize': 'SUV',
+      'vehicleType': 'NORMAL',
+      'seatId': 1,
+    },
+    {
+      'vehicleId': 32,
+      'plateNumber': '12나3456',
+      'vehicleSize': '경차',
+      'vehicleType': 'EV',
+      'seatId': null,
+    },
+  ];
+
+  http.Response response(Object value, [int status = 200]) => http.Response(
+    jsonEncode(value),
+    status,
+    headers: {'content-type': 'application/json; charset=utf-8'},
+  );
+
+  late final api = ParkingApi(
+    baseUrl: 'http://test:8080',
+    branchIds: [1],
+    client: MockClient((request) async {
+      requests.add(request);
+      final path = request.url.path;
+      final body = request.body.isEmpty
+          ? <String, dynamic>{}
+          : jsonDecode(request.body) as Json;
+      if (path == '/post_member') {
+        return response(
+          signupConflict ? {'message': '이미 사용 중인 아이디입니다.'} : {'memberId': 7},
+          signupConflict ? 409 : 201,
+        );
+      }
+      if (path == '/login_member') {
+        if (body['password'] != 'pass123!') {
+          return response({'message': '아이디 또는 비밀번호가 올바르지 않습니다.'}, 401);
+        }
+        return response({
+          'token': 'test-access',
+          'role': 'ROLE_MEMBER',
+          'id': 7,
+        });
+      }
+      if (expired || request.headers['Authorization'] != 'Bearer test-access') {
+        return response({'message': '로그인이 필요합니다.'}, 401);
+      }
+      return switch (path) {
+        '/auth/user' => response({'id': 7, 'role': 'ROLE_MEMBER'}),
+        '/get_member' => response({
+          'memberId': 7,
+          'loginId': 'member',
+          'name': '김테스트',
+          'grade': 'NORMAL',
+        }),
+        '/get_register' =>
+          failVehicleRefresh
+              ? response({'message': '목록 조회 실패'}, 503)
+              : response(vehicles),
+        '/post_vehicle' => _createVehicle(body),
+        '/patch_vehicle' => _updateVehicle(request, body),
+        '/get_vehicle' => response({
+          'vehicleId': int.parse(request.url.queryParameters['vehicleId']!),
+          'seatId': request.url.queryParameters['vehicleId'] == '31' ? 1 : null,
+        }),
+        '/get_branch' => response({
+          'branchId': 1,
+          'name': '테스트점',
+          'address': '서울',
+          'status': 'OPERATING',
+        }),
+        '/get_floorAll' => response([
+          {
+            'floorId': 11,
+            'floorName': 'B1',
+            'floorOrder': -1,
+            'floorType': 'VIP_ONLY',
+            'active': true,
+          },
+          {
+            'floorId': 12,
+            'floorName': 'B2',
+            'floorOrder': -2,
+            'floorType': 'NORMAL',
+            'active': false,
+          },
+        ]),
+        '/get_remainSeats' => response({'branchId': 1, 'remainingSeats': 1}),
+        '/get_zone' => response(
+          request.url.queryParameters['floorId'] == '11'
+              ? [
+                  {'zoneId': 101, 'zoneName': 'A', 'active': true},
+                  {'zoneId': 102, 'zoneName': 'B', 'active': false},
+                ]
+              : [
+                  {'zoneId': 103, 'zoneName': 'C', 'active': true},
+                ],
+        ),
+        '/get_seats' => response(
+          switch (request.url.queryParameters['zoneId']) {
+            '101' => [
+              _seat(1, 'A-01', 'EMPTY'),
+              _seat(2, 'A-02', 'OCCUPIED'),
+              _seat(3, 'A-03', 'UNKNOWN'),
+              _seat(4, 'A-04', 'EMPTY', active: false),
+            ],
+            '102' => [_seat(5, 'B-01', 'EMPTY')],
+            _ => [_seat(6, 'C-01', 'EMPTY')],
+          },
+        ),
+        _ => response({'message': '존재하지 않는 API'}, 404),
+      };
+    }),
+  );
+
+  Json _seat(int id, String number, String occupancy, {bool active = true}) => {
+    'seatId': id,
+    'seatNo': number,
+    'seatType': 'NORMAL',
+    'active': active,
+    'occupancyStatus': occupancy,
+  };
+
+  http.Response _createVehicle(Json body) {
+    final vehicle = <String, dynamic>{...body, 'vehicleId': 33, 'seatId': null};
+    vehicles.add(vehicle);
+    return response(vehicle, 201);
+  }
+
+  http.Response _updateVehicle(http.Request request, Json body) {
+    final vehicle = vehicles.firstWhere(
+      (v) => '${v['vehicleId']}' == request.url.queryParameters['vehicleId'],
+    );
+    vehicle.addAll(body);
+    return response(vehicle);
+  }
+}
+
+Future<void> start(
+  WidgetTester tester,
+  ApiFixture fixture, {
+  double width = 390,
+}) async {
+  tester.view.physicalSize = Size(width, 844);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(MyApp(api: fixture.api));
+}
+
+Future<void> login(WidgetTester tester) async {
+  await tester.enterText(find.byKey(const ValueKey('login-id')), 'member');
+  await tester.enterText(
+    find.byKey(const ValueKey('login-password')),
+    'pass123!',
+  );
+  await tester.ensureVisible(find.widgetWithText(FilledButton, '로그인'));
+  await tester.tap(find.widgetWithText(FilledButton, '로그인'));
+  await tester.pumpAndSettle();
+}
+
 void main() {
-  testWidgets('Compact phone supports every tab and movement confirmation', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(320, 568);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(const MyApp());
-    await tester.ensureVisible(find.widgetWithText(FilledButton, '로그인'));
-    await tester.tap(find.widgetWithText(FilledButton, '로그인'));
-    await tester.pumpAndSettle();
+  testWidgets('로그인 성공 후 JWT 헤더와 실제 회원·차량·주차 현황을 사용한다', (tester) async {
+    final fixture = ApiFixture();
+    await start(tester, fixture, width: 320);
+    await login(tester);
+    expect(find.text('지점 전체 빈자리 1면'), findsOneWidget);
+    expect(find.text('B1 · 1면'), findsOneWidget);
+    expect(find.text('B2 · 0면 · 중지'), findsOneWidget);
+    final protected = fixture.requests.where(
+      (r) => r.url.path != '/login_member',
+    );
+    expect(
+      protected.every(
+        (r) => r.headers['Authorization'] == 'Bearer test-access',
+      ),
+      isTrue,
+    );
     for (final tab in [0, 1, 2, 3, 4]) {
       await tester.tap(find.byKey(ValueKey('nav-$tab')));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     }
-    await tester.tap(find.byKey(const ValueKey('nav-3')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('이동 완료했어요'));
-    await tester.pumpAndSettle();
-    expect(find.text('이동 완료를 확인했어요'), findsOneWidget);
-    expect(tester.takeException(), isNull);
+    expect(find.text('김테스트님, 반가워요.'), findsOneWidget);
+    expect(find.text('2대'), findsOneWidget);
+    expect(find.text('일반'), findsWidgets);
+    expect(fixture.requests.first.body, contains('pass123!'));
+    expect(
+      fixture.requests.first.headers.containsKey('Authorization'),
+      isFalse,
+    );
   });
 
-  testWidgets('Preview validates login and navigates between parking screens', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(const MyApp());
-    await tester.enterText(find.byKey(const ValueKey('login-id')), '');
+  testWidgets('로그인 실패와 필수값 오류는 로그인 화면에 남긴다', (tester) async {
+    final fixture = ApiFixture();
+    await start(tester, fixture);
     await tester.tap(find.widgetWithText(FilledButton, '로그인'));
     await tester.pump();
     expect(find.text('아이디를 입력해주세요.'), findsOneWidget);
+    expect(fixture.requests, isEmpty);
+    await tester.enterText(find.byKey(const ValueKey('login-id')), 'member');
     await tester.enterText(
-      find.byKey(const ValueKey('login-id')),
-      'preview@mail.com',
+      find.byKey(const ValueKey('login-password')),
+      'wrong',
     );
     await tester.tap(find.widgetWithText(FilledButton, '로그인'));
     await tester.pumpAndSettle();
-    expect(find.text('B2-C07'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('floor-B3')));
-    await tester.pumpAndSettle();
-    expect(find.text('B3-C07'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('nav-0')));
-    await tester.pumpAndSettle();
-    expect(find.text('등급 전용 구역'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('nav-3')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('빈자리 안내'));
-    await tester.pumpAndSettle();
-    expect(find.text('B2-C04'), findsOneWidget);
-    await tester.tap(find.text('지도에서 보기'));
-    await tester.pumpAndSettle();
-    expect(find.text('B2-C04'), findsOneWidget);
-    expect(tester.takeException(), isNull);
+    expect(find.text('아이디 또는 비밀번호가 올바르지 않습니다.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('nav-1')), findsNothing);
   });
 
-  testWidgets('Vehicle registration keeps the selected plate in the preview', (
-    tester,
-  ) async {
-    tester.view.physicalSize = const Size(390, 844);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(const MyApp());
+  testWidgets('회원가입은 계정 필드만 전송하고 완료 후 로그인으로 돌아간다', (tester) async {
+    final fixture = ApiFixture();
+    await start(tester, fixture);
     await tester.ensureVisible(find.widgetWithText(TextButton, '회원가입'));
     await tester.tap(find.widgetWithText(TextButton, '회원가입'));
     await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('plate-number')),
-      '12나 3456',
-    );
-    await tester.tap(find.text('자동차등록증 첨부 (선택)'));
+    for (final entry in {
+      'signup-name': '신규회원',
+      'signup-id': 'newmember',
+      'signup-password': 'pass123!',
+      'signup-confirm': 'pass123!',
+      'signup-phone': '010-1234-5678',
+    }.entries) {
+      await tester.enterText(find.byKey(ValueKey(entry.key)), entry.value);
+    }
+    await tester.ensureVisible(find.text('회원가입 완료'));
+    await tester.tap(find.text('회원가입 완료'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('예시 파일 선택'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('첨부 완료'));
-    await tester.pumpAndSettle();
-    expect(find.text('자동차등록증_예시.pdf'), findsOneWidget);
-    await tester.tap(find.text('등록 신청하기'));
-    await tester.pumpAndSettle();
+    final request = fixture.requests.single;
+    expect(request.url.path, '/post_member');
+    expect(jsonDecode(request.body), {
+      'loginId': 'newmember',
+      'password': 'pass123!',
+      'name': '신규회원',
+      'phone': '010-1234-5678',
+    });
+    expect(request.headers.containsKey('Authorization'), isFalse);
+    expect(find.text('회원가입이 완료되었습니다. 로그인해주세요.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('login-id')), findsOneWidget);
+    expect(find.byKey(const ValueKey('nav-1')), findsNothing);
+  });
+
+  testWidgets('차량 추가와 수정은 회원 로그인 세션으로 API를 호출한다', (tester) async {
+    final fixture = ApiFixture();
+    await start(tester, fixture);
+    await login(tester);
     await tester.tap(find.byKey(const ValueKey('nav-4')));
     await tester.pumpAndSettle();
-    expect(find.text('12나 3456'), findsOneWidget);
-    await tester.tap(find.text('영수증 주차 정산'));
+    await tester.tap(find.text('차량 등록 · 변경'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextField), 'DEMO-1234');
-    await tester.tap(find.text('예시 영수증 적용'));
+    await tester.tap(find.text('차량 추가'));
     await tester.pumpAndSettle();
-    expect(find.text('5,000원'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('plate-number')),
+      '77다7777',
+    );
+    await tester.tap(find.text('저장하기'));
+    await tester.pumpAndSettle();
+    expect(find.text('77다7777'), findsOneWidget);
+    expect(
+      fixture.requests.where((r) => r.url.path == '/post_vehicle').length,
+      1,
+    );
+    await tester.tap(find.byTooltip('차량 정보 수정').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('plate-number')),
+      '88라8888',
+    );
+    await tester.tap(find.text('저장하기'));
+    await tester.pumpAndSettle();
+    expect(find.text('88라8888'), findsOneWidget);
+    final patch = fixture.requests.singleWhere(
+      (r) => r.url.path == '/patch_vehicle',
+    );
+    expect(patch.method, 'PATCH');
+    expect(patch.url.queryParameters['vehicleId'], '33');
+  });
+
+  testWidgets('차량 위치는 seatId로 실제 층·구역을 찾아 지도에 표시한다', (tester) async {
+    final fixture = ApiFixture();
+    await start(tester, fixture);
+    await login(tester);
+    await tester.tap(find.byKey(const ValueKey('nav-2')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('내 차 위치 확인'));
+    await tester.pumpAndSettle();
+    expect(find.text('테스트점 · B1 · A구역 · A-01'), findsOneWidget);
+    await tester.tap(find.text('지도에서 보기'));
+    await tester.pumpAndSettle();
+    expect(find.text('B1 · A-01'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('nav-4')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('차량 등록 · 변경'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('12나3456'));
+    await tester.tap(find.byTooltip('뒤로'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('nav-2')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('내 차 위치 확인'));
+    await tester.pumpAndSettle();
+    expect(find.text('주차 위치가 아직 확인되지 않았습니다.'), findsOneWidget);
+    expect(find.text('지도에서 보기'), findsNothing);
+  });
+
+  testWidgets('보호 API의 401은 차량 등록 화면을 닫고 재로그인을 요구한다', (tester) async {
+    final fixture = ApiFixture();
+    await start(tester, fixture);
+    await login(tester);
+    await tester.tap(find.byKey(const ValueKey('nav-4')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('차량 등록 · 변경'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('차량 추가'));
+    await tester.pumpAndSettle();
+    fixture.expired = true;
+    await tester.enterText(
+      find.byKey(const ValueKey('plate-number')),
+      '77다7777',
+    );
+    await tester.tap(find.text('저장하기'));
+    await tester.pumpAndSettle();
+    expect(find.text('로그인이 만료되었습니다. 다시 로그인해주세요.'), findsOneWidget);
+    expect(find.byKey(const ValueKey('login-id')), findsOneWidget);
+    expect(fixture.api.token, isNull);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('저장 후 목록 조회 실패를 재시도해도 차량을 중복 생성하지 않는다', (tester) async {
+    final fixture = ApiFixture();
+    await start(tester, fixture);
+    await login(tester);
+    await tester.tap(find.byKey(const ValueKey('nav-4')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('차량 등록 · 변경'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('차량 추가'));
+    await tester.pumpAndSettle();
+    fixture.failVehicleRefresh = true;
+    await tester.enterText(
+      find.byKey(const ValueKey('plate-number')),
+      '77다7777',
+    );
+    await tester.tap(find.text('저장하기'));
+    await tester.pumpAndSettle();
+    expect(find.text('차량 정보는 저장되었습니다. 목록을 다시 불러와주세요.'), findsOneWidget);
+    fixture.failVehicleRefresh = false;
+    await tester.tap(find.text('목록 다시 불러오기'));
+    await tester.pumpAndSettle();
+    expect(
+      fixture.requests.where((r) => r.url.path == '/post_vehicle').length,
+      1,
+    );
+    expect(find.text('77다7777'), findsOneWidget);
+  });
+
+  test('지점·층·구역·주차면의 운영 상태와 UNKNOWN을 빈자리 집계에 반영한다', () async {
+    final fixture = ApiFixture();
+    fixture.api.token = 'test-access';
+    final branches = await fixture.api.getBranches();
+    final parking = await fixture.api.getParking(branches.single);
+    expect(parking.floors[0].emptyCount, 1);
+    expect(parking.floors[1].emptyCount, 0);
+    expect(parking.floors[0].zones[1].emptyCount, 0);
+    expect(parking.locate(3)?.seat.statusLabel, '확인 중');
+    fixture.api.close();
   });
 }
