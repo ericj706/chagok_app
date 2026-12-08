@@ -228,7 +228,7 @@ void main() {
     expect(find.byKey(const ValueKey('nav-1')), findsNothing);
   });
 
-  testWidgets('회원가입은 계정 필드만 전송하고 완료 후 로그인으로 돌아간다', (tester) async {
+  testWidgets('가입 직후 아이디·안내를 표시하고 로그인 후 로그아웃하면 초기화한다', (tester) async {
     final fixture = ApiFixture();
     await start(tester, fixture);
     await tester.ensureVisible(find.widgetWithText(TextButton, '회원가입'));
@@ -258,6 +258,44 @@ void main() {
     expect(find.text('회원가입이 완료되었습니다. 로그인해주세요.'), findsOneWidget);
     expect(find.byKey(const ValueKey('login-id')), findsOneWidget);
     expect(find.byKey(const ValueKey('nav-1')), findsNothing);
+    expect(
+      tester
+          .widget<TextFormField>(find.byKey(const ValueKey('login-id')))
+          .controller!
+          .text,
+      'newmember',
+    );
+
+    await tester.enterText(
+      find.byKey(const ValueKey('login-password')),
+      'pass123!',
+    );
+    await tester.ensureVisible(find.widgetWithText(FilledButton, '로그인'));
+    await tester.tap(find.widgetWithText(FilledButton, '로그인'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('nav-4')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('로그아웃'));
+    await tester.tap(find.text('로그아웃'));
+    await tester.pumpAndSettle();
+
+    expect(
+      tester
+          .widget<TextFormField>(find.byKey(const ValueKey('login-id')))
+          .controller!
+          .text,
+      isEmpty,
+    );
+    expect(
+      tester
+          .widget<TextFormField>(find.byKey(const ValueKey('login-password')))
+          .controller!
+          .text,
+      isEmpty,
+    );
+    expect(find.text('회원가입이 완료되었습니다. 로그인해주세요.'), findsNothing);
+    expect(fixture.api.token, isNull);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('차량 추가와 수정은 회원 로그인 세션으로 API를 호출한다', (tester) async {

@@ -32,10 +32,17 @@ class _MyAppState extends State<MyApp> {
   }
 
   void _changed() {
-    if (_wasLoggedIn && !_controller.loggedIn) {
+    final loggedIn = _controller.loggedIn;
+    if (_wasLoggedIn != loggedIn) {
+      // 가입 직후의 아이디와 안내 문구는 로그인 성공·종료 시 정리
+      _loginId = '';
+      _signupMessage = null;
+      _registering = false;
+    }
+    if (_wasLoggedIn && !loggedIn) {
       _navigator.currentState?.popUntil((route) => route.isFirst);
     }
-    _wasLoggedIn = _controller.loggedIn;
+    _wasLoggedIn = loggedIn;
     if (mounted) setState(() {});
   }
 
